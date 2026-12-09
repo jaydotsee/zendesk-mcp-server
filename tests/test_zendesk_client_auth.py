@@ -13,6 +13,7 @@ import urllib.request
 import pytest
 import responses
 
+from zendesk_mcp_server import attachments
 from zendesk_mcp_server.zendesk_client import ZendeskClient
 
 SUBDOMAIN = "example"
@@ -122,8 +123,7 @@ def test_get_ticket_attachment_reads_logs_sent_as_octet_stream(client):
 @pytest.mark.parametrize(
     "body",
     [
-        b"PK\x03\x04\x14\x00\x00\x00",  # zip: NUL bytes
-        b"\x1f\x8b\x08\x00\x00\x00",    # gzip, as pprof profiles are: NUL bytes
+        b"%PDF-1.7\n\x00\x01\x02",      # binary: NUL bytes
         "café".encode("latin-1"),  # text, but not UTF-8
     ],
 )
@@ -131,14 +131,14 @@ def test_get_ticket_attachment_reads_logs_sent_as_octet_stream(client):
 def test_get_ticket_attachment_refuses_binary(client, body):
     responses.add(responses.GET, ATTACHMENT_URL, body=body, content_type="application/octet-stream")
 
-    with pytest.raises(ValueError, match="only images .* and UTF-8 text files"):
+    with pytest.raises(ValueError, match="only images .* UTF-8 text files"):
         client.get_ticket_attachment(ATTACHMENT_URL)
 
 
 @responses.activate
 def test_text_cut_off_mid_character_still_decodes(client, monkeypatch):
     # The 4-byte cut-off lands between the two bytes of "é".
-    monkeypatch.setattr(ZendeskClient, "_MAX_TEXT_BYTES", 4)
+    monkeypatch.setattr(attachments, "MAX_TEXT_BYTES", 4)
     responses.add(responses.GET, ATTACHMENT_URL, body="abcé and more".encode(), content_type="text/plain")
 
     result = client.get_ticket_attachment(ATTACHMENT_URL)

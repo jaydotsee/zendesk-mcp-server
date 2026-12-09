@@ -325,8 +325,14 @@ Fetch an attachment by the `content_url` that `get_ticket_comments` returns. The
 
 - Input:
   - `content_url` (string): The attachment's `content_url`
+  - `member` (string, optional): For a zip or tar.gz, the name of a file inside it to read, as listed
 
-- Output: JPEG, PNG, GIF and WebP images (up to 10 MB) come back as images. Text files such as logs, configs, YAML and JSON come back as text, judged by their content rather than their declared type, and are cut off after 1 MB. Other files, such as zips, pprof profiles and PDFs, are refused; open them in Zendesk
+- Output:
+  - JPEG, PNG, GIF and WebP images (up to 10 MB) come back as images
+  - Text files such as logs, configs, YAML and JSON come back as text, judged by their content rather than their declared type, and are cut off after 1 MB
+  - A zip or tar.gz (up to 50 MB) comes back as a list of its files with their sizes, each marked as text or not. Call again with `member` to read one text file, cut off after 1 MB. Archives are read in memory and never extracted to disk, and decompression stops at 256 MB, so an archive built to expand enormously can't exhaust the server
+  - A `.gz` of a single text file comes back as text
+  - Binary files, such as pprof profiles (`cpu.pb.gz`) and PDFs, are refused; analyse them locally, e.g. with `go tool pprof`
 
 ### create_ticket_comment
 
