@@ -132,7 +132,10 @@ def test_get_ticket_comments_over_oauth(oauth_server):
     comments = payload_of(call_tool(oauth_server, "get_ticket_comments", {"ticket_id": 42}))
 
     assert comments[0]["body"] == "hello"
+    assert "html_body" not in comments[0], "the HTML copy doubled the output on long tickets"
     assert comments[0]["attachments"][0]["content_url"] == ATTACHMENT_URL
+    assert responses.calls[0].request.params["include_inline_images"] == "true", \
+        "pasted screenshots are only listed as attachments when asked for"
     assert authorization_headers() == [BEARER]
 
 
@@ -214,6 +217,29 @@ def test_get_ticket_attachment_over_oauth(oauth_server):
     assert result[0].type == "image"
     assert result[0].mimeType == "image/png"
     assert responses.calls[0].request.headers["Authorization"] == BEARER
+
+
+@pytest.mark.parametrize("content_type", ["text/x-log", "image/svg+xml"])
+@responses.activate
+def test_text_attachment_comes_back_as_text(oauth_server, content_type):
+    responses.add(responses.GET, ATTACHMENT_URL, body=b"level=error msg=boom\n", content_type=content_type)
+
+    result = call_tool(oauth_server, "get_ticket_attachment", {"content_url": ATTACHMENT_URL})
+
+    assert result[0].type == "text"
+    assert result[0].text == "level=error msg=boom\n"
+
+
+@responses.activate
+def test_long_text_attachment_says_it_was_cut_off(oauth_server, monkeypatch):
+    from zendesk_mcp_server.zendesk_client import ZendeskClient
+
+    monkeypatch.setattr(ZendeskClient, "_MAX_TEXT_BYTES", 10)
+    responses.add(responses.GET, ATTACHMENT_URL, body=b"0123456789abcdef", content_type="text/plain")
+
+    result = call_tool(oauth_server, "get_ticket_attachment", {"content_url": ATTACHMENT_URL})
+
+    assert result[0].text.startswith("0123456789\n\n[Attachment cut off")
 
 
 @responses.activate

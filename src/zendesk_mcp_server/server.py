@@ -281,7 +281,12 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="get_ticket_attachment",
-            description="Fetch a Zendesk ticket attachment by its content_url and return the file as base64-encoded data. Use the attachment URLs returned by get_ticket_comments.",
+            description=(
+                "Fetch a Zendesk ticket attachment by its content_url, from get_ticket_comments. "
+                "Images (JPEG, PNG, GIF, WebP, including pasted screenshots) come back as images; "
+                "text files such as logs, configs, YAML and JSON come back as text, cut off after 1 MB. "
+                "Other binary files (zips, profiles, PDFs) are refused: open them in Zendesk."
+            ),
             inputSchema={
                 "type": "object",
                 "properties": {
@@ -533,18 +538,17 @@ def _call_tool(
             if not arguments:
                 raise ValueError("Missing arguments")
             result = get_zendesk_client().get_ticket_attachment(arguments["content_url"])
-            content_type = result["content_type"]
-            if content_type.startswith("image/"):
+            # Keyed on what the client returned, not the type: an SVG comes back as text.
+            if "data" in result:
                 return [types.ImageContent(
                     type="image",
                     data=result["data"],
-                    mimeType=content_type,
+                    mimeType=result["content_type"],
                 )]
-            else:
-                return [types.TextContent(
-                    type="text",
-                    text=json.dumps({"content_type": content_type, "data_base64": result["data"]})
-                )]
+            text = result["text"]
+            if result["truncated"]:
+                text += "\n\n[Attachment cut off after the first 1 MB]"
+            return [types.TextContent(type="text", text=text)]
 
         elif name == "update_ticket":
             if not arguments:
