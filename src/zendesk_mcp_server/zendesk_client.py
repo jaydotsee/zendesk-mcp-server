@@ -5,7 +5,7 @@ import json
 import urllib.request
 import urllib.parse
 import base64
-import codecs
+import itertools
 import threading
 import requests as _requests
 
@@ -15,6 +15,7 @@ from zenpy import Zenpy
 from zenpy.lib.api_objects import Comment
 from zenpy.lib.api_objects import Ticket as ZenpyTicket
 
+from zendesk_mcp_server import attachments
 from zendesk_mcp_server.auth import ApiTokenAuthProvider, AuthProvider
 
 # CommonMark renderer used for ticket comments.
@@ -186,16 +187,17 @@ class ZendeskClient:
     # 10 MB hard cap to guard against image bombs and token budget blowout.
     _MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 
-    # Text files are cut off rather than refused, since the start of a long log
-    # is still useful. 1 MB is already far more than fits in a model's context.
-    _MAX_TEXT_BYTES = 1024 * 1024
+    # Archives are never handed to the model whole, so they may be larger.
+    _MAX_ARCHIVE_BYTES = 50 * 1024 * 1024
 
-    def get_ticket_attachment(self, content_url: str) -> Dict[str, Any]:
+    def get_ticket_attachment(self, content_url: str, member: str | None = None) -> Dict[str, Any]:
         """
         Fetch an attachment. Images come back base64-encoded under 'data';
         text files (logs, configs, YAML, JSON) come back decoded under 'text',
-        with 'truncated' set when they were cut off at 1 MB. Anything else
-        (zips, profiles, PDFs) is refused.
+        with 'truncated' set when they were cut off at 1 MB. A zip or tar.gz
+        comes back as a listing under 'files'; pass member to read one text
+        file from inside it. A gzip of a single text file comes back as text.
+        Anything else (pprof profiles, PDFs, other binaries) is refused.
 
         Security measures applied:
         - The URL must be https on this account's own host, because the
@@ -207,6 +209,7 @@ class ZendeskClient:
         - Text is judged by content, not the declared type (logs often arrive
           as application/octet-stream): it must be UTF-8 with no NUL bytes.
           It is returned as text and never rendered, so SVG or HTML is inert.
+        - Archives are read in memory with bounded decompression; see attachments.py.
 
         Zendesk attachment URLs redirect to zdusercontent.com (Zendesk's CDN).
         requests strips the Authorization header on cross-origin redirects,
@@ -230,8 +233,8 @@ class ZendeskClient:
 
             content_type = response.headers.get('Content-Type', '').split(';')[0].strip().lower()
 
-            if content_type not in self._ALLOWED_IMAGE_TYPES:
-                return self._read_text_attachment(response, content_type)
+            if content_type not in self._ALLOWED_IMAGE_TYPES or member is not None:
+                return self._read_other_attachment(response, content_type, member)
 
             # Read with size cap — stops download as soon as limit is exceeded.
             chunks = []
@@ -265,29 +268,37 @@ class ZendeskClient:
         except Exception as e:
             raise Exception(f"Failed to fetch attachment from {content_url}: {str(e)}")
 
-    def _read_text_attachment(self, response: _requests.Response, content_type: str) -> Dict[str, Any]:
-        """Read up to _MAX_TEXT_BYTES and decode it, or refuse if it is not text."""
-        content = b''
-        truncated = False
-        for chunk in response.iter_content(chunk_size=65536):
+    def _read_other_attachment(
+        self, response: _requests.Response, content_type: str, member: str | None,
+    ) -> Dict[str, Any]:
+        """A text file as text, or an archive as a listing or one member's text."""
+        chunks = response.iter_content(chunk_size=65536)
+        first = next(chunks, b'')
+        archive = attachments.is_archive(first)
+        limit = self._MAX_ARCHIVE_BYTES if archive else attachments.MAX_TEXT_BYTES
+        content, truncated = b'', False
+        for chunk in itertools.chain([first], chunks):
             content += chunk
-            if len(content) > self._MAX_TEXT_BYTES:
-                content, truncated = content[:self._MAX_TEXT_BYTES], True
+            if len(content) > limit:
+                content, truncated = content[:limit], True
                 break
         response.close()
-        text = None
-        if b'\x00' not in content:
-            try:
-                # final=False keeps a multi-byte character split by the cut-off
-                # from counting as invalid UTF-8.
-                text = codecs.getincrementaldecoder('utf-8')().decode(content, final=not truncated)
-            except UnicodeDecodeError:
-                pass
+
+        if archive:
+            if truncated:
+                raise ValueError(
+                    f"The archive is over {self._MAX_ARCHIVE_BYTES // (1024 * 1024)} MB, "
+                    "too large to open here. Open it in Zendesk instead."
+                )
+            return {**attachments.read_archive(content, member), 'content_type': content_type}
+        if member is not None:
+            raise ValueError("member only applies to zip, tar.gz and gzip attachments.")
+        text = attachments.decode_text(content, truncated)
         if text is None:
             raise ValueError(
                 f"Attachment type '{content_type}' is not supported: only images "
-                f"({', '.join(sorted(self._ALLOWED_IMAGE_TYPES))}) and UTF-8 text files can be fetched. "
-                "Open it in Zendesk instead."
+                f"({', '.join(sorted(self._ALLOWED_IMAGE_TYPES))}), UTF-8 text files and zip, tar.gz "
+                f"and gzip archives of text can be fetched. {attachments.BINARY_HINT}"
             )
         return {'text': text, 'content_type': content_type, 'truncated': truncated}
 

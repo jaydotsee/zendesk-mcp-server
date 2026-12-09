@@ -304,7 +304,9 @@ async def handle_list_tools() -> list[types.Tool]:
                 "Fetch a Zendesk ticket attachment by its content_url, from get_ticket_comments. "
                 "Images (JPEG, PNG, GIF, WebP, including pasted screenshots) come back as images; "
                 "text files such as logs, configs, YAML and JSON come back as text, cut off after 1 MB. "
-                "Other binary files (zips, profiles, PDFs) are refused: open them in Zendesk."
+                "A zip or tar.gz (up to 50 MB) comes back as a list of its files, each marked text or not: "
+                "call again with member set to a file's name to read that file. A .gz of a single text "
+                "file comes back as text. Binary files such as pprof profiles and PDFs are refused."
             ),
             inputSchema={
                 "type": "object",
@@ -312,6 +314,10 @@ async def handle_list_tools() -> list[types.Tool]:
                     "content_url": {
                         "type": "string",
                         "description": "The content_url of the attachment from get_ticket_comments"
+                    },
+                    "member": {
+                        "type": "string",
+                        "description": "For a zip or tar.gz: the name of a file inside it to read, as listed"
                     }
                 },
                 "required": ["content_url"]
@@ -561,7 +567,9 @@ def _call_tool(
         elif name == "get_ticket_attachment":
             if not arguments:
                 raise ValueError("Missing arguments")
-            result = get_zendesk_client().get_ticket_attachment(arguments["content_url"])
+            result = get_zendesk_client().get_ticket_attachment(
+                arguments["content_url"], member=arguments.get("member") or None,
+            )
             # Keyed on what the client returned, not the type: an SVG comes back as text.
             if "data" in result:
                 return [types.ImageContent(
@@ -569,6 +577,9 @@ def _call_tool(
                     data=result["data"],
                     mimeType=result["content_type"],
                 )]
+            if "files" in result:
+                hint = "Call get_ticket_attachment again with member set to a file's name to read it."
+                return [types.TextContent(type="text", text=json.dumps({**result, "hint": hint}, indent=2))]
             text = result["text"]
             if result["truncated"]:
                 text += "\n\n[Attachment cut off after the first 1 MB]"

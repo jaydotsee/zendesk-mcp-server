@@ -260,9 +260,9 @@ def test_text_attachment_comes_back_as_text(oauth_server, content_type):
 
 @responses.activate
 def test_long_text_attachment_says_it_was_cut_off(oauth_server, monkeypatch):
-    from zendesk_mcp_server.zendesk_client import ZendeskClient
+    from zendesk_mcp_server import attachments
 
-    monkeypatch.setattr(ZendeskClient, "_MAX_TEXT_BYTES", 10)
+    monkeypatch.setattr(attachments, "MAX_TEXT_BYTES", 10)
     responses.add(responses.GET, ATTACHMENT_URL, body=b"0123456789abcdef", content_type="text/plain")
 
     result = call_tool(oauth_server, "get_ticket_attachment", {"content_url": ATTACHMENT_URL})
@@ -457,3 +457,23 @@ def test_tool_calls_run_off_the_event_loop_thread(oauth_server, monkeypatch):
 
     assert payload_of(call_tool(oauth_server, "get_ticket", {"ticket_id": 42})) == {"id": 42}
     assert seen and seen[0] is not threading.main_thread()
+
+
+@responses.activate
+def test_zip_attachment_is_listed_then_read_by_member(oauth_server):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("logs/gateway.log", "level=error msg=boom\n")
+    responses.add(responses.GET, ATTACHMENT_URL, body=buf.getvalue(), content_type="application/zip")
+
+    listing = payload_of(call_tool(oauth_server, "get_ticket_attachment", {"content_url": ATTACHMENT_URL}))
+    member = call_tool(
+        oauth_server, "get_ticket_attachment", {"content_url": ATTACHMENT_URL, "member": "logs/gateway.log"}
+    )
+
+    assert listing["files"] == [{"name": "logs/gateway.log", "size": 21, "text": True}]
+    assert "member" in listing["hint"]
+    assert member[0].text == "level=error msg=boom\n"
