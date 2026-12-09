@@ -128,20 +128,25 @@ telling the operator to re-run `zendesk-auth`.
 
 ### Choosing scopes
 
-The default scopes cover every tool this server exposes except `search_tickets`:
+The default scopes cover every tool this server exposes except `search_tickets`,
+`list_views`, `get_view_tickets` and `get_organization`:
 
 | Scope | Needed for |
 | --- | --- |
-| `tickets:read` | `get_ticket`, `get_tickets`, `get_ticket_comments` |
+| `tickets:read` | `get_ticket`, `get_tickets`, `get_ticket_comments`, `list_ticket_fields`, `get_ticket_metrics` |
 | `tickets:write` | `create_ticket`, `update_ticket`, `create_ticket_comment` |
 | `ticket_attachments:read` | `get_ticket_attachment` |
-| `users:read` | requester and assignee details on tickets |
-| `hc:read` | the `zendesk://knowledge-base` resource |
+| `users:read` | `get_user` |
+| `hc:read` | `search_articles`, `get_article` and the `zendesk://knowledge-base` resource |
 
-`search_tickets` needs the broad `read` scope, which grants read access to
-everything in the account, so it is left out of the defaults. To opt in, add
-`read` to `ZENDESK_OAUTH_SCOPES` (and to the OAuth client's allowed scopes),
-then re-run `zendesk-auth`:
+`get_organization` needs `organizations:read`, which the default scopes leave out.
+Add it to `ZENDESK_OAUTH_SCOPES` and to the OAuth client's allowed scopes, or use
+`read`, which also covers it.
+
+`search_tickets`, `list_views` and `get_view_tickets` need the broad `read` scope,
+which grants read access to everything in the account, so it is left out of the
+defaults. To opt in, add `read` to `ZENDESK_OAUTH_SCOPES` (and to the OAuth
+client's allowed scopes), then re-run `zendesk-auth`:
 
 ```
 ZENDESK_OAUTH_SCOPES=read tickets:write ticket_attachments:read
@@ -350,3 +355,65 @@ Update fields on an existing Zendesk ticket (e.g., status, priority, assignee)
   - `tags` (array[string], optional)
   - `custom_fields` (array[object], optional)
   - `due_at` (string, optional): ISO8601 datetime
+
+### get_user
+
+Get a user's name, email, role and organization, e.g. to resolve a ticket's `requester_id` or `assignee_id`
+
+- Input:
+  - `user_id` (integer): The ID of the user
+
+### get_organization
+
+Get an organization's name, domains, tags, notes and non-empty custom fields. Under OAuth this needs `organizations:read`; see [Choosing scopes](#choosing-scopes)
+
+- Input:
+  - `organization_id` (integer): The ID of the organization
+
+### list_ticket_fields
+
+List every ticket field with its ID, type and active flag, plus the allowed values of dropdown fields. Use an ID to filter `search_tickets` with `custom_field_<id>:<value>` or to set `custom_fields`
+
+### search_articles
+
+Search Help Center articles. Returns each article's title, URL, section and a snippet, plus pagination metadata; use `get_article` for the full text
+
+- Input:
+  - `query` (string): Search text
+  - `locale` (string, optional): e.g. `en-us`
+  - `page` (integer, optional): Page number (defaults to 1)
+  - `per_page` (integer, optional): Articles per page, max 100 (defaults to 25)
+
+### get_article
+
+Get a Help Center article with its full HTML body
+
+- Input:
+  - `article_id` (integer): The ID of the article
+  - `locale` (string, optional): e.g. `en-us`
+
+### get_ticket_metrics
+
+Get a ticket's metrics (reply, first resolution, full resolution and wait times, reopens, replies) and the SLA targets applied to it, each with its `metric`, `stage` (`active`, `paused` or `achieved`) and `breach_at`. `sla` is empty when no SLA policy applies
+
+- Input:
+  - `ticket_id` (integer): The ID of the ticket
+
+### list_views
+
+List the active shared and personal views. Under OAuth this needs the `read` scope
+
+- Input:
+  - `page` (integer, optional): Page number (defaults to 1)
+  - `per_page` (integer, optional): Views per page, max 100 (defaults to 100)
+
+### get_view_tickets
+
+List the tickets in a view, with the same fields as `search_tickets`. Under OAuth this needs the `read` scope
+
+- Input:
+  - `view_id` (integer): The ID of the view, from `list_views`
+  - `page` (integer, optional): Page number (defaults to 1)
+  - `per_page` (integer, optional): Tickets per page, max 100 (defaults to 25)
+  - `sort_by` (string, optional): Field to sort by; the view's own order is used when omitted
+  - `sort_order` (string, optional): asc or desc

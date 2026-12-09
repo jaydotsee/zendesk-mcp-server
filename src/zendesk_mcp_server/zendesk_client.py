@@ -351,57 +351,189 @@ class ZendeskClient:
         """
         if 'type:ticket' not in query:
             query = f'type:ticket {query}'
-        try:
-            response = self.session.get(
-                f"{self.base_url}/search.json",
-                params={
-                    'query': query,
-                    'page': page,
-                    'per_page': min(per_page, 100),
-                    'sort_by': sort_by,
-                    'sort_order': sort_order,
-                },
-                timeout=30,
-            )
-            response.raise_for_status()
-            data = response.json()
-        except _requests.HTTPError as e:
-            hint = ""
-            if e.response.status_code == 403:
-                hint = (" Under OAuth, search needs the `read` scope: add it to "
-                        "ZENDESK_OAUTH_SCOPES and re-run zendesk-auth.")
-            raise Exception(
-                f"Failed to search tickets: HTTP {e.response.status_code} - {e.response.reason}. {e.response.text}{hint}"
-            )
-        except Exception as e:
-            raise Exception(f"Failed to search tickets: {str(e)}")
-
+        data = self._get_json(
+            "search.json", "search tickets", scope="read",
+            params={
+                'query': query,
+                'page': page,
+                'per_page': min(per_page, 100),
+                'sort_by': sort_by,
+                'sort_order': sort_order,
+            },
+        )
         tickets = [
-            {
-                'id': t.get('id'),
-                'subject': t.get('subject'),
-                'status': t.get('status'),
-                'priority': t.get('priority'),
-                'created_at': t.get('created_at'),
-                'updated_at': t.get('updated_at'),
-                'requester_id': t.get('requester_id'),
-                'assignee_id': t.get('assignee_id'),
-                'organization_id': t.get('organization_id'),
-                'tags': t.get('tags', []),
-                'custom_fields': self._named_custom_fields(t.get('custom_fields', [])),
-            }
+            self._ticket_summary(t)
             for t in data.get('results', [])
             if t.get('result_type') == 'ticket'
         ]
         return {
             'tickets': tickets,
             'query': query,
+            **self._page_info(data, page, len(tickets)),
+        }
+
+    def _get_json(
+        self,
+        path: str,
+        what: str,
+        scope: str,
+        params: Dict[str, Any] | None = None,
+    ) -> Dict[str, Any]:
+        """
+        GET an API path through self.session, so an expired OAuth token is
+        refreshed and the request retried. A 403 names the OAuth scope needed.
+        """
+        try:
+            response = self.session.get(f"{self.base_url}/{path}", params=params, timeout=30)
+            response.raise_for_status()
+            return response.json()
+        except _requests.HTTPError as e:
+            hint = ""
+            if e.response.status_code == 403:
+                hint = (f" Under OAuth this needs the `{scope}` scope: add it to "
+                        "ZENDESK_OAUTH_SCOPES and re-run zendesk-auth.")
+            raise Exception(
+                f"Failed to {what}: HTTP {e.response.status_code} - {e.response.reason}. {e.response.text}{hint}"
+            )
+        except Exception as e:
+            raise Exception(f"Failed to {what}: {str(e)}")
+
+    @staticmethod
+    def _page_info(data: Dict[str, Any], page: int, count: int) -> Dict[str, Any]:
+        """Pagination metadata for an offset-paginated Zendesk list response."""
+        return {
             'page': page,
-            'count': len(tickets),
-            'total_count': data.get('count', len(tickets)),
+            'count': count,
+            'total_count': data.get('count', count),
             'has_more': data.get('next_page') is not None,
             'next_page': page + 1 if data.get('next_page') else None,
         }
+
+    def _ticket_summary(self, t: Dict[str, Any]) -> Dict[str, Any]:
+        """The ticket fields returned by list-style tools, with custom fields by name."""
+        return {
+            'id': t.get('id'),
+            'subject': t.get('subject'),
+            'status': t.get('status'),
+            'priority': t.get('priority'),
+            'created_at': t.get('created_at'),
+            'updated_at': t.get('updated_at'),
+            'requester_id': t.get('requester_id'),
+            'assignee_id': t.get('assignee_id'),
+            'organization_id': t.get('organization_id'),
+            'tags': t.get('tags', []),
+            'custom_fields': self._named_custom_fields(t.get('custom_fields', [])),
+        }
+
+    def get_user(self, user_id: int) -> Dict[str, Any]:
+        """A user's name, email, role and organization, e.g. to resolve a requester_id."""
+        u = self._get_json(f"users/{user_id}.json", f"get user {user_id}", scope="users:read")['user']
+        return {k: u.get(k) for k in (
+            'id', 'name', 'email', 'role', 'organization_id', 'time_zone', 'locale',
+            'suspended', 'tags', 'created_at',
+        )}
+
+    def get_organization(self, organization_id: int) -> Dict[str, Any]:
+        """An organization's name, domains, tags, notes and non-empty custom fields."""
+        o = self._get_json(
+            f"organizations/{organization_id}.json", f"get organization {organization_id}",
+            scope="organizations:read",
+        )['organization']
+        result = {k: o.get(k) for k in (
+            'id', 'name', 'domain_names', 'tags', 'details', 'notes', 'group_id', 'created_at',
+        )}
+        result['organization_fields'] = {
+            k: v for k, v in (o.get('organization_fields') or {}).items() if v not in (None, '', [], False)
+        }
+        return result
+
+    def list_ticket_fields(self) -> List[Dict[str, Any]]:
+        """Every ticket field with its id, type and, for dropdowns, the allowed values."""
+        try:
+            fields = [f.to_dict() for f in self.client.ticket_fields()]
+        except Exception as e:
+            raise Exception(f"Failed to list ticket fields: {str(e)}")
+        result = []
+        for f in fields:
+            entry = {k: f.get(k) for k in ('id', 'title', 'type', 'active')}
+            options = f.get('custom_field_options')
+            if options:
+                entry['options'] = [{'name': o.get('name'), 'value': o.get('value')} for o in options]
+            result.append(entry)
+        return result
+
+    def search_articles(
+        self,
+        query: str,
+        locale: str | None = None,
+        page: int = 1,
+        per_page: int = 25,
+    ) -> Dict[str, Any]:
+        """Help Center articles matching a query, with a snippet rather than the full body."""
+        params: Dict[str, Any] = {'query': query, 'page': page, 'per_page': min(per_page, 100)}
+        if locale:
+            params['locale'] = locale
+        data = self._get_json("help_center/articles/search.json", "search articles", scope="hc:read", params=params)
+        articles = [
+            {k: a.get(k) for k in ('id', 'title', 'snippet', 'html_url', 'section_id', 'locale', 'updated_at')}
+            for a in data.get('results', [])
+        ]
+        return {'articles': articles, **self._page_info(data, page, len(articles))}
+
+    def get_article(self, article_id: int, locale: str | None = None) -> Dict[str, Any]:
+        """One Help Center article with its full HTML body."""
+        path = f"help_center/{locale}/articles/{article_id}.json" if locale else f"help_center/articles/{article_id}.json"
+        a = self._get_json(path, f"get article {article_id}", scope="hc:read")['article']
+        return {k: a.get(k) for k in (
+            'id', 'title', 'body', 'html_url', 'section_id', 'locale', 'label_names', 'updated_at',
+        )}
+
+    def get_ticket_metrics(self, ticket_id: int) -> Dict[str, Any]:
+        """
+        A ticket's reply, resolution and wait times, plus the state of each SLA
+        target applied to it (active, paused or achieved, with its breach time).
+        SLA data is empty on plans or tickets without an SLA policy.
+        """
+        metric = self._get_json(
+            f"tickets/{ticket_id}/metrics.json", f"get metrics for ticket {ticket_id}", scope="tickets:read",
+        )['ticket_metric']
+        ticket = self._get_json(
+            f"tickets/{ticket_id}.json", f"get SLAs for ticket {ticket_id}", scope="tickets:read",
+            params={'include': 'slas'},
+        )['ticket']
+        metric.pop('url', None)
+        return {
+            'ticket_id': ticket_id,
+            'metrics': metric,
+            'sla': (ticket.get('slas') or {}).get('policy_metrics', []),
+        }
+
+    def list_views(self, page: int = 1, per_page: int = 100) -> Dict[str, Any]:
+        """The active shared and personal views available to the authenticated agent."""
+        data = self._get_json(
+            "views/active.json", "list views", scope="read",
+            params={'page': page, 'per_page': min(per_page, 100)},
+        )
+        views = [{'id': v.get('id'), 'title': v.get('title')} for v in data.get('views', [])]
+        return {'views': views, **self._page_info(data, page, len(views))}
+
+    def get_view_tickets(
+        self,
+        view_id: int,
+        page: int = 1,
+        per_page: int = 25,
+        sort_by: str | None = None,
+        sort_order: str | None = None,
+    ) -> Dict[str, Any]:
+        """The tickets in a view, in the view's own order unless sort_by is given."""
+        params: Dict[str, Any] = {'page': page, 'per_page': min(per_page, 100)}
+        if sort_by:
+            params['sort_by'] = sort_by
+        if sort_order:
+            params['sort_order'] = sort_order
+        data = self._get_json(f"views/{view_id}/tickets.json", f"get tickets in view {view_id}", scope="read", params=params)
+        tickets = [self._ticket_summary(t) for t in data.get('tickets', [])]
+        return {'view_id': view_id, 'tickets': tickets, **self._page_info(data, page, len(tickets))}
 
     @cached_property
     def _ticket_field_names(self) -> Dict[int, str]:
