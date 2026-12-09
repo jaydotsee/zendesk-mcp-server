@@ -317,6 +317,17 @@ Retrieve all comments for a Zendesk ticket by its ID
 - Input:
   - `ticket_id` (integer): The ID of the ticket to get comments for
 
+- Output: Each comment's ID, author ID, plain-text body, visibility, creation time and attachments (file name, `content_url`, type, size). Pasted screenshots are listed as attachments too
+
+### get_ticket_attachment
+
+Fetch an attachment by the `content_url` that `get_ticket_comments` returns. The URL must be on your own Zendesk subdomain
+
+- Input:
+  - `content_url` (string): The attachment's `content_url`
+
+- Output: JPEG, PNG, GIF and WebP images (up to 10 MB) come back as images. Text files such as logs, configs, YAML and JSON come back as text, judged by their content rather than their declared type, and are cut off after 1 MB. Other files, such as zips, pprof profiles and PDFs, are refused; open them in Zendesk
+
 ### create_ticket_comment
 
 Create a new comment on an existing Zendesk ticket

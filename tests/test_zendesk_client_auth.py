@@ -89,7 +89,8 @@ def test_get_ticket_attachment_returns_base64_for_allowed_image(client):
 
 
 @responses.activate
-def test_get_ticket_attachment_rejects_disallowed_content_type(client):
+def test_get_ticket_attachment_returns_svg_as_text_not_an_image(client):
+    """SVG can carry active content when rendered, so it is never handed over as an image."""
     responses.add(
         responses.GET,
         ATTACHMENT_URL,
@@ -98,8 +99,51 @@ def test_get_ticket_attachment_rejects_disallowed_content_type(client):
         status=200,
     )
 
-    with pytest.raises(ValueError, match="is not allowed"):
+    result = client.get_ticket_attachment(ATTACHMENT_URL)
+
+    assert result == {"text": "<svg/>", "content_type": "image/svg+xml", "truncated": False}
+
+
+@responses.activate
+def test_get_ticket_attachment_reads_logs_sent_as_octet_stream(client):
+    responses.add(
+        responses.GET,
+        ATTACHMENT_URL,
+        body="gateway: café ✓\n".encode(),
+        content_type="application/octet-stream",
+    )
+
+    result = client.get_ticket_attachment(ATTACHMENT_URL)
+
+    assert result["text"] == "gateway: café ✓\n"
+    assert result["truncated"] is False
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"PK\x03\x04\x14\x00\x00\x00",  # zip: NUL bytes
+        b"\x1f\x8b\x08\x00\x00\x00",    # gzip, as pprof profiles are: NUL bytes
+        "café".encode("latin-1"),  # text, but not UTF-8
+    ],
+)
+@responses.activate
+def test_get_ticket_attachment_refuses_binary(client, body):
+    responses.add(responses.GET, ATTACHMENT_URL, body=body, content_type="application/octet-stream")
+
+    with pytest.raises(ValueError, match="only images .* and UTF-8 text files"):
         client.get_ticket_attachment(ATTACHMENT_URL)
+
+
+@responses.activate
+def test_text_cut_off_mid_character_still_decodes(client, monkeypatch):
+    # The 4-byte cut-off lands between the two bytes of "é".
+    monkeypatch.setattr(ZendeskClient, "_MAX_TEXT_BYTES", 4)
+    responses.add(responses.GET, ATTACHMENT_URL, body="abcé and more".encode(), content_type="text/plain")
+
+    result = client.get_ticket_attachment(ATTACHMENT_URL)
+
+    assert result == {"text": "abc", "content_type": "text/plain", "truncated": True}
 
 
 @responses.activate

@@ -5,6 +5,7 @@ import json
 import urllib.request
 import urllib.parse
 import base64
+import codecs
 import threading
 import requests as _requests
 
@@ -131,9 +132,13 @@ class ZendeskClient:
     def get_ticket_comments(self, ticket_id: int) -> List[Dict[str, Any]]:
         """
         Get all comments for a specific ticket, including attachment metadata.
+
+        Only the plain-text body is returned: the HTML copy roughly doubled the
+        output on long tickets. Inline images (pasted screenshots) are listed
+        as attachments so their links are not lost with it.
         """
         try:
-            comments = self.client.tickets.comments(ticket=ticket_id)
+            comments = self.client.tickets.comments(ticket=ticket_id, include_inline_images=True)
             result = []
             for comment in comments:
                 attachments = []
@@ -149,7 +154,6 @@ class ZendeskClient:
                     'id': comment.id,
                     'author_id': comment.author_id,
                     'body': comment.body,
-                    'html_body': comment.html_body,
                     'public': comment.public,
                     'created_at': str(comment.created_at),
                     'attachments': attachments,
@@ -172,9 +176,16 @@ class ZendeskClient:
     # 10 MB hard cap to guard against image bombs and token budget blowout.
     _MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024
 
+    # Text files are cut off rather than refused, since the start of a long log
+    # is still useful. 1 MB is already far more than fits in a model's context.
+    _MAX_TEXT_BYTES = 1024 * 1024
+
     def get_ticket_attachment(self, content_url: str) -> Dict[str, Any]:
         """
-        Fetch an image attachment and return base64-encoded data.
+        Fetch an attachment. Images come back base64-encoded under 'data';
+        text files (logs, configs, YAML, JSON) come back decoded under 'text',
+        with 'truncated' set when they were cut off at 1 MB. Anything else
+        (zips, profiles, PDFs) is refused.
 
         Security measures applied:
         - The URL must be https on this account's own host, because the
@@ -183,6 +194,9 @@ class ZendeskClient:
         - Allowlist of safe image MIME types (no SVG or arbitrary binary).
         - Magic byte validation so the file header must match the declared type.
         - 10 MB size cap to prevent image bombs and excessive token usage.
+        - Text is judged by content, not the declared type (logs often arrive
+          as application/octet-stream): it must be UTF-8 with no NUL bytes.
+          It is returned as text and never rendered, so SVG or HTML is inert.
 
         Zendesk attachment URLs redirect to zdusercontent.com (Zendesk's CDN).
         requests strips the Authorization header on cross-origin redirects,
@@ -207,10 +221,7 @@ class ZendeskClient:
             content_type = response.headers.get('Content-Type', '').split(';')[0].strip().lower()
 
             if content_type not in self._ALLOWED_IMAGE_TYPES:
-                raise ValueError(
-                    f"Attachment type '{content_type}' is not allowed. "
-                    f"Supported types: {sorted(self._ALLOWED_IMAGE_TYPES)}"
-                )
+                return self._read_text_attachment(response, content_type)
 
             # Read with size cap — stops download as soon as limit is exceeded.
             chunks = []
@@ -243,6 +254,32 @@ class ZendeskClient:
             raise
         except Exception as e:
             raise Exception(f"Failed to fetch attachment from {content_url}: {str(e)}")
+
+    def _read_text_attachment(self, response: _requests.Response, content_type: str) -> Dict[str, Any]:
+        """Read up to _MAX_TEXT_BYTES and decode it, or refuse if it is not text."""
+        content = b''
+        truncated = False
+        for chunk in response.iter_content(chunk_size=65536):
+            content += chunk
+            if len(content) > self._MAX_TEXT_BYTES:
+                content, truncated = content[:self._MAX_TEXT_BYTES], True
+                break
+        response.close()
+        text = None
+        if b'\x00' not in content:
+            try:
+                # final=False keeps a multi-byte character split by the cut-off
+                # from counting as invalid UTF-8.
+                text = codecs.getincrementaldecoder('utf-8')().decode(content, final=not truncated)
+            except UnicodeDecodeError:
+                pass
+        if text is None:
+            raise ValueError(
+                f"Attachment type '{content_type}' is not supported: only images "
+                f"({', '.join(sorted(self._ALLOWED_IMAGE_TYPES))}) and UTF-8 text files can be fetched. "
+                "Open it in Zendesk instead."
+            )
+        return {'text': text, 'content_type': content_type, 'truncated': truncated}
 
     def post_comment(self, ticket_id: int, comment: str, public: bool = True) -> str:
         """
