@@ -129,14 +129,42 @@ def test_get_ticket_comments_over_oauth(oauth_server):
         },
     )
 
-    comments = payload_of(call_tool(oauth_server, "get_ticket_comments", {"ticket_id": 42}))
+    body = payload_of(call_tool(oauth_server, "get_ticket_comments", {"ticket_id": 42}))
+    comments = body["comments"]
 
     assert comments[0]["body"] == "hello"
     assert "html_body" not in comments[0], "the HTML copy doubled the output on long tickets"
-    assert comments[0]["attachments"][0]["content_url"] == ATTACHMENT_URL
-    assert responses.calls[0].request.params["include_inline_images"] == "true", \
+    assert comments[0]["attachments"][0] == {
+        "id": 5, "file_name": "x.png", "content_url": ATTACHMENT_URL, "content_type": "image/png", "size": 8,
+    }
+    assert body["has_more"] is False
+    params = responses.calls[0].request.params
+    assert params["include_inline_images"] == "true", \
         "pasted screenshots are only listed as attachments when asked for"
+    assert (params["page"], params["per_page"], params["sort_order"]) == ("1", "25", "asc")
     assert authorization_headers() == [BEARER]
+
+
+@responses.activate
+def test_get_ticket_comments_pages_newest_first(oauth_server):
+    responses.add(
+        responses.GET,
+        f"{API}/tickets/42/comments.json",
+        json={
+            "comments": [{"id": 63, "body": "latest", "attachments": []}],
+            "count": 63,
+            "next_page": f"{API}/tickets/42/comments.json?page=3",
+        },
+    )
+
+    body = payload_of(call_tool(
+        oauth_server, "get_ticket_comments", {"ticket_id": 42, "page": 2, "per_page": 500, "sort_order": "desc"}
+    ))
+
+    assert body["comments"][0]["body"] == "latest"
+    assert (body["total_count"], body["has_more"], body["next_page"]) == (63, True, 3)
+    params = responses.calls[0].request.params
+    assert (params["page"], params["per_page"], params["sort_order"]) == ("2", "100", "desc")
 
 
 @responses.activate
