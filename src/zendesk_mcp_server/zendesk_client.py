@@ -172,6 +172,9 @@ class ZendeskClient:
         Fetch an image attachment and return base64-encoded data.
 
         Security measures applied:
+        - The URL must be https on this account's own host, because the
+          session attaches our credentials to whatever URL it is given and the
+          URL can come from untrusted ticket content.
         - Allowlist of safe image MIME types (no SVG or arbitrary binary).
         - Magic byte validation so the file header must match the declared type.
         - 10 MB size cap to prevent image bombs and excessive token usage.
@@ -182,6 +185,12 @@ class ZendeskClient:
         The session's auth callable is applied when the request is prepared and
         is not reapplied by requests on redirect, so this still holds.
         """
+        parsed = urllib.parse.urlparse(content_url)
+        if parsed.scheme != 'https' or parsed.hostname != f"{self.subdomain}.zendesk.com":
+            raise ValueError(
+                f"Attachment URL must be an https URL on {self.subdomain}.zendesk.com, "
+                "as returned by get_ticket_comments."
+            )
         try:
             response = self.session.get(
                 content_url,
