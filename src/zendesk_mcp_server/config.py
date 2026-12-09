@@ -29,8 +29,9 @@ logger = logging.getLogger(__name__)
 #   users:read                requester and assignee details
 #   hc:read                   Help Center articles for the knowledge base
 #
-# search_tickets also needs the broad `read` scope. It is opt-in, via
-# ZENDESK_OAUTH_SCOPES, so default tokens stay least-privilege.
+# search_tickets, list_views and get_view_tickets also need the broad `read`
+# scope, and get_organization needs `organizations:read` (or `read`). Both are
+# opt-in, via ZENDESK_OAUTH_SCOPES, so default tokens stay least-privilege.
 #
 # Zendesk accepts unrecognized scope strings when issuing a token but then
 # rejects every request made with it as 403, so keep these exact.

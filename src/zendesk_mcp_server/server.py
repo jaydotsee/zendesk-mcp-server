@@ -312,8 +312,119 @@ async def handle_list_tools() -> list[types.Tool]:
                 },
                 "required": ["ticket_id"]
             }
+        ),
+        types.Tool(
+            name="get_user",
+            description="Get a user's name, email, role and organization by ID, e.g. a ticket's requester_id or assignee_id",
+            inputSchema={
+                "type": "object",
+                "properties": {"user_id": {"type": "integer", "description": "The ID of the user"}},
+                "required": ["user_id"]
+            }
+        ),
+        types.Tool(
+            name="get_organization",
+            description=(
+                "Get an organization's name, domains, tags, notes and custom fields by ID, "
+                "e.g. a ticket's organization_id. Under OAuth this needs the `organizations:read` scope."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {"organization_id": {"type": "integer", "description": "The ID of the organization"}},
+                "required": ["organization_id"]
+            }
+        ),
+        types.Tool(
+            name="list_ticket_fields",
+            description=(
+                "List every ticket field with its ID, type and, for dropdowns, the allowed values. "
+                "Use the ID to filter search_tickets with custom_field_<id>:<value>, or to set custom_fields."
+            ),
+            inputSchema={"type": "object", "properties": {}, "required": []}
+        ),
+        types.Tool(
+            name="search_articles",
+            description="Search Help Center articles. Returns titles, URLs and a snippet; use get_article for the full text.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string", "description": "Search text"},
+                    "locale": {"type": "string", "description": "Optional locale, e.g. en-us"},
+                    "page": {"type": "integer", "description": "Page number", "default": 1},
+                    "per_page": {"type": "integer", "description": "Articles per page (max 100)", "default": 25}
+                },
+                "required": ["query"]
+            }
+        ),
+        types.Tool(
+            name="get_article",
+            description="Get a Help Center article's full HTML body by ID",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "article_id": {"type": "integer", "description": "The ID of the article"},
+                    "locale": {"type": "string", "description": "Optional locale, e.g. en-us"}
+                },
+                "required": ["article_id"]
+            }
+        ),
+        types.Tool(
+            name="get_ticket_metrics",
+            description=(
+                "Get a ticket's reply, resolution and wait times, reopens and replies, plus each SLA "
+                "target applied to it (metric, stage active/paused/achieved, breach_at)"
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {"ticket_id": {"type": "integer", "description": "The ID of the ticket"}},
+                "required": ["ticket_id"]
+            }
+        ),
+        types.Tool(
+            name="list_views",
+            description="List the active shared and personal views (ticket queues). Under OAuth this needs the `read` scope.",
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "page": {"type": "integer", "description": "Page number", "default": 1},
+                    "per_page": {"type": "integer", "description": "Views per page (max 100)", "default": 100}
+                },
+                "required": []
+            }
+        ),
+        types.Tool(
+            name="get_view_tickets",
+            description=(
+                "List the tickets in a view, with tags and custom fields by name. "
+                "Under OAuth this needs the `read` scope."
+            ),
+            inputSchema={
+                "type": "object",
+                "properties": {
+                    "view_id": {"type": "integer", "description": "The ID of the view, from list_views"},
+                    "page": {"type": "integer", "description": "Page number", "default": 1},
+                    "per_page": {"type": "integer", "description": "Tickets per page (max 100)", "default": 25},
+                    "sort_by": {"type": "string", "description": "Optional field to sort by; defaults to the view's own order"},
+                    "sort_order": {"type": "string", "description": "Optional sort order (asc or desc)"}
+                },
+                "required": ["view_id"]
+            }
         )
     ]
+
+
+# Read-only tools whose client method has the same name and takes the tool's
+# arguments as keyword arguments: tool name -> required arguments.
+LOOKUP_TOOLS = {
+    "get_user": ["user_id"],
+    "get_organization": ["organization_id"],
+    "list_ticket_fields": [],
+    "search_articles": ["query"],
+    "get_article": ["article_id"],
+    "get_ticket_metrics": ["ticket_id"],
+    "list_views": [],
+    "get_view_tickets": ["view_id"],
+}
 
 
 @server.call_tool()
@@ -433,6 +544,17 @@ async def handle_call_tool(
             return [types.TextContent(
                 type="text",
                 text=json.dumps({"message": "Ticket updated successfully", "ticket": updated}, indent=2)
+            )]
+
+        elif name in LOOKUP_TOOLS:
+            arguments = arguments or {}
+            missing = [a for a in LOOKUP_TOOLS[name] if arguments.get(a) in (None, "")]
+            if missing:
+                raise ValueError(f"Missing required argument: {', '.join(missing)}")
+            result = getattr(get_zendesk_client(), name)(**arguments)
+            return [types.TextContent(
+                type="text",
+                text=json.dumps(result, indent=2)
             )]
 
         else:
