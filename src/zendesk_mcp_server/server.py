@@ -244,13 +244,32 @@ async def handle_list_tools() -> list[types.Tool]:
         ),
         types.Tool(
             name="get_ticket_comments",
-            description="Retrieve all comments for a Zendesk ticket by its ID",
+            description=(
+                "Retrieve a page of a ticket's comments, oldest first by default. "
+                "Long tickets span several pages: check has_more and request next_page to read on, "
+                "or use sort_order 'desc' to get the newest comments first."
+            ),
             inputSchema={
                 "type": "object",
                 "properties": {
                     "ticket_id": {
                         "type": "integer",
                         "description": "The ID of the ticket to get comments for"
+                    },
+                    "page": {
+                        "type": "integer",
+                        "description": "Page number",
+                        "default": 1
+                    },
+                    "per_page": {
+                        "type": "integer",
+                        "description": "Number of comments per page (max 100)",
+                        "default": 25
+                    },
+                    "sort_order": {
+                        "type": "string",
+                        "description": "asc (oldest first) or desc (newest first)",
+                        "default": "asc"
                     }
                 },
                 "required": ["ticket_id"]
@@ -514,7 +533,12 @@ def _call_tool(
         elif name == "get_ticket_comments":
             if not arguments:
                 raise ValueError("Missing arguments")
-            comments = get_zendesk_client().get_ticket_comments(arguments["ticket_id"])
+            comments = get_zendesk_client().get_ticket_comments(
+                ticket_id=arguments["ticket_id"],
+                page=arguments.get("page", 1),
+                per_page=arguments.get("per_page", 25),
+                sort_order=arguments.get("sort_order", "asc"),
+            )
             return [types.TextContent(
                 type="text",
                 text=json.dumps(comments)

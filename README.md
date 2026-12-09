@@ -312,12 +312,15 @@ Retrieve a Zendesk ticket by its ID
 
 ### get_ticket_comments
 
-Retrieve all comments for a Zendesk ticket by its ID
+Retrieve a page of a ticket's comments. Long tickets span several pages, so check `has_more` and request `next_page` to read on
 
 - Input:
   - `ticket_id` (integer): The ID of the ticket to get comments for
+  - `page` (integer, optional): Page number (defaults to 1)
+  - `per_page` (integer, optional): Number of comments per page, max 100 (defaults to 25)
+  - `sort_order` (string, optional): `asc` for oldest first (the default) or `desc` for newest first
 
-- Output: Each comment's ID, author ID, plain-text body, visibility, creation time and attachments (file name, `content_url`, type, size). Pasted screenshots are listed as attachments too
+- Output: Each comment's ID, author ID, plain-text body, visibility, creation time and attachments (file name, `content_url`, type, size). Pasted screenshots are listed as attachments too. Also returns `total_count` and pagination metadata
 
 ### get_ticket_attachment
 

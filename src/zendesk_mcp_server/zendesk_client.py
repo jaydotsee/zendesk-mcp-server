@@ -129,38 +129,48 @@ class ZendeskClient:
         except Exception as e:
             raise Exception(f"Failed to get ticket {ticket_id}: {str(e)}")
 
-    def get_ticket_comments(self, ticket_id: int) -> List[Dict[str, Any]]:
+    def get_ticket_comments(
+        self,
+        ticket_id: int,
+        page: int = 1,
+        per_page: int = 25,
+        sort_order: str = 'asc',
+    ) -> Dict[str, Any]:
         """
-        Get all comments for a specific ticket, including attachment metadata.
+        One page of a ticket's comments, including attachment metadata.
+
+        Paged because long tickets run to well over 100 KB of comment text,
+        more than a client can take in one response. sort_order 'desc' gives
+        the newest first.
 
         Only the plain-text body is returned: the HTML copy roughly doubled the
         output on long tickets. Inline images (pasted screenshots) are listed
         as attachments so their links are not lost with it.
         """
-        try:
-            comments = self.client.tickets.comments(ticket=ticket_id, include_inline_images=True)
-            result = []
-            for comment in comments:
-                attachments = []
-                for a in getattr(comment, 'attachments', []) or []:
-                    attachments.append({
-                        'id': a.id,
-                        'file_name': a.file_name,
-                        'content_url': a.content_url,
-                        'content_type': a.content_type,
-                        'size': a.size,
-                    })
-                result.append({
-                    'id': comment.id,
-                    'author_id': comment.author_id,
-                    'body': comment.body,
-                    'public': comment.public,
-                    'created_at': str(comment.created_at),
-                    'attachments': attachments,
-                })
-            return result
-        except Exception as e:
-            raise Exception(f"Failed to get comments for ticket {ticket_id}: {str(e)}")
+        data = self._get_json(
+            f"tickets/{ticket_id}/comments.json", f"get comments for ticket {ticket_id}", scope="tickets:read",
+            params={
+                'page': page,
+                'per_page': min(per_page, 100),
+                'sort_order': sort_order,
+                'include_inline_images': 'true',
+            },
+        )
+        comments = [
+            {
+                'id': c.get('id'),
+                'author_id': c.get('author_id'),
+                'body': c.get('body'),
+                'public': c.get('public'),
+                'created_at': c.get('created_at'),
+                'attachments': [
+                    {k: a.get(k) for k in ('id', 'file_name', 'content_url', 'content_type', 'size')}
+                    for a in c.get('attachments') or []
+                ],
+            }
+            for c in data.get('comments', [])
+        ]
+        return {'ticket_id': ticket_id, 'comments': comments, **self._page_info(data, page, len(comments))}
 
     # Allowed image MIME types. SVG is excluded — it can contain active XML/JS content.
     _ALLOWED_IMAGE_TYPES = {'image/jpeg', 'image/png', 'image/gif', 'image/webp'}
