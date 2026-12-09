@@ -5,6 +5,7 @@ import json
 import urllib.request
 import urllib.parse
 import base64
+import threading
 import requests as _requests
 
 from markdown_it import MarkdownIt
@@ -68,6 +69,10 @@ class ZendeskClient:
         # zenpy skips its own authentication when the session it is handed
         # reports being already authorized, which leaves our provider in charge.
         self.client = Zenpy(subdomain=subdomain, session=self.session)
+        # zenpy hands every caller the same cached Ticket object, so tool calls
+        # running in parallel threads would otherwise mutate and send each
+        # other's pending changes (e.g. post one comment twice).
+        self._ticket_write_lock = threading.Lock()
 
         # For direct API calls
         self.subdomain = subdomain
@@ -247,12 +252,13 @@ class ZendeskClient:
         rendered to HTML so newlines and formatting survive in Zendesk.
         """
         try:
-            ticket = self.client.tickets(id=ticket_id)
-            ticket.comment = Comment(
-                html_body=markdown_to_html(comment),
-                public=public
-            )
-            self.client.tickets.update(ticket)
+            with self._ticket_write_lock:
+                ticket = self.client.tickets(id=ticket_id)
+                ticket.comment = Comment(
+                    html_body=markdown_to_html(comment),
+                    public=public
+                )
+                self.client.tickets.update(ticket)
             return comment
         except Exception as e:
             raise Exception(f"Failed to post comment on ticket {ticket_id}: {str(e)}")
@@ -516,15 +522,16 @@ class ZendeskClient:
         tags (list[str]), custom_fields (list[dict]), due_at, etc.
         """
         try:
-            # Load the ticket, mutate fields directly, and update
-            ticket = self.client.tickets(id=ticket_id)
-            for key, value in fields.items():
-                if value is None:
-                    continue
-                setattr(ticket, key, value)
+            with self._ticket_write_lock:
+                # Load the ticket, mutate fields directly, and update
+                ticket = self.client.tickets(id=ticket_id)
+                for key, value in fields.items():
+                    if value is None:
+                        continue
+                    setattr(ticket, key, value)
 
-            # This call returns a TicketAudit (not a Ticket). Don't read attrs from it.
-            self.client.tickets.update(ticket)
+                # This call returns a TicketAudit (not a Ticket). Don't read attrs from it.
+                self.client.tickets.update(ticket)
 
             # Fetch the fresh ticket to return consistent data
             refreshed = self.client.tickets(id=ticket_id)
