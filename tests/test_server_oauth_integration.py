@@ -386,3 +386,20 @@ def test_search_returns_custom_fields_by_name(oauth_server):
     }
     field_lookups = [c for c in responses.calls if "ticket_fields" in c.request.url]
     assert len(field_lookups) == 1, "field names are fetched once per client"
+
+
+def test_tool_calls_run_off_the_event_loop_thread(oauth_server, monkeypatch):
+    """Blocking Zendesk calls must not stall the loop that serves other requests and cancellations."""
+    import threading
+
+    seen = []
+
+    class FakeClient:
+        def get_ticket(self, ticket_id):
+            seen.append(threading.current_thread())
+            return {"id": ticket_id}
+
+    monkeypatch.setattr(oauth_server, "get_zendesk_client", lambda: FakeClient())
+
+    assert payload_of(call_tool(oauth_server, "get_ticket", {"ticket_id": 42})) == {"id": 42}
+    assert seen and seen[0] is not threading.main_thread()

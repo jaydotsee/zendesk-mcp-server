@@ -321,7 +321,20 @@ async def handle_call_tool(
         name: str,
         arguments: dict[str, Any] | None
 ) -> list[types.TextContent]:
-    """Handle Zendesk tool execution requests"""
+    """
+    Handle Zendesk tool execution requests.
+
+    The Zendesk calls block, so they run in a worker thread. That keeps the
+    event loop free to serve other requests and to act on a cancellation
+    while a slow call is in flight.
+    """
+    return await asyncio.to_thread(_call_tool, name, arguments)
+
+
+def _call_tool(
+        name: str,
+        arguments: dict[str, Any] | None
+) -> list[types.TextContent]:
     try:
         if name == "get_ticket":
             if not arguments:
@@ -476,7 +489,7 @@ async def handle_read_resource(uri: AnyUrl) -> str:
         raise ValueError(f"Unknown resource path: {path}")
 
     try:
-        kb_data = get_cached_kb()
+        kb_data = await asyncio.to_thread(get_cached_kb)
         return json.dumps({
             "knowledge_base": kb_data,
             "metadata": {
