@@ -111,3 +111,25 @@ def test_attachment_redirect_to_cdn_drops_the_authorization_header():
     first, second = responses.calls
     assert first.request.headers["Authorization"] == client.auth_header
     assert "Authorization" not in second.request.headers
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example/x.png",
+        "http://example.zendesk.com/attachments/token/abc/?name=x.png",
+        "https://other.zendesk.com/attachments/token/abc/?name=x.png",
+        "https://example.zendesk.com.evil.example/x.png",
+        "https://example.zendesk.com@evil.example/x.png",
+        CDN_URL,
+    ],
+)
+@responses.activate
+def test_attachment_url_off_our_host_is_refused_before_any_request(url):
+    """The session would attach our credentials to any URL, so foreign hosts must never be fetched."""
+    client = ZendeskClient(subdomain=SUBDOMAIN, email=EMAIL, token=API_TOKEN)
+
+    with pytest.raises(ValueError, match="example.zendesk.com"):
+        client.get_ticket_attachment(url)
+
+    assert len(responses.calls) == 0
